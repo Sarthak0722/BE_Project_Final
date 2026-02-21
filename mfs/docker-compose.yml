@@ -1,0 +1,175 @@
+version: "3.8"
+
+networks:
+  mfs-net:
+    driver: bridge
+
+volumes:
+  sqlite-data:
+
+services:
+
+  # ─────────────────────────────────────────
+  # FLUENT BIT — log collector
+  # ─────────────────────────────────────────
+  fluent-bit:
+    image: fluent/fluent-bit:2.2
+    container_name: fluent-bit
+    volumes:
+      - ./fluent-bit/fluent-bit.conf:/fluent-bit/etc/fluent-bit.conf:ro
+      - ./fluent-bit/parsers.conf:/fluent-bit/etc/parsers.conf:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - sqlite-data:/data
+    networks:
+      - mfs-net
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+  # ─────────────────────────────────────────
+  # BACKEND — FastAPI + NetworkX + SQLite
+  # ─────────────────────────────────────────
+  backend:
+    build: ./backend
+    container_name: mfs-backend
+    ports:
+      - "8000:8000"
+    volumes:
+      - sqlite-data:/data
+    environment:
+      - DB_PATH=/data/logs.db
+    networks:
+      - mfs-net
+    restart: unless-stopped
+
+  # ─────────────────────────────────────────
+  # FRONTEND — React + React Flow
+  # ─────────────────────────────────────────
+  frontend:
+    build: ./frontend
+    container_name: mfs-frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+    networks:
+      - mfs-net
+    restart: unless-stopped
+
+  # ─────────────────────────────────────────
+  # SEED — populates historical log data
+  # ─────────────────────────────────────────
+  seed:
+    build: ./seed
+    container_name: mfs-seed
+    volumes:
+      - sqlite-data:/data
+    environment:
+      - DB_PATH=/data/logs.db
+    networks:
+      - mfs-net
+    depends_on:
+      - backend
+    restart: "no"
+
+  # ─────────────────────────────────────────
+  # DEMO MICROSERVICES
+  # ─────────────────────────────────────────
+  api-gateway:
+    build: ./demo-services/api-gateway
+    container_name: api-gateway
+    environment:
+      - SERVICE_NAME=api-gateway
+      - DOWNSTREAM=user-service:8001,order-service:8002
+    networks:
+      - mfs-net
+    logging:
+      driver: "json-file"
+      options:
+        tag: "demo-service"
+    restart: unless-stopped
+
+  order-service:
+    build: ./demo-services/order-service
+    container_name: order-service
+    environment:
+      - SERVICE_NAME=order-service
+      - DOWNSTREAM=payment-service:8003,inventory-service:8004
+    networks:
+      - mfs-net
+    logging:
+      driver: "json-file"
+      options:
+        tag: "demo-service"
+    restart: unless-stopped
+
+  user-service:
+    build: ./demo-services/user-service
+    container_name: user-service
+    environment:
+      - SERVICE_NAME=user-service
+      - DOWNSTREAM=auth-service:8005
+    networks:
+      - mfs-net
+    logging:
+      driver: "json-file"
+      options:
+        tag: "demo-service"
+    restart: unless-stopped
+
+  payment-service:
+    build: ./demo-services/payment-service
+    container_name: payment-service
+    environment:
+      - SERVICE_NAME=payment-service
+      - DOWNSTREAM=
+    networks:
+      - mfs-net
+    logging:
+      driver: "json-file"
+      options:
+        tag: "demo-service"
+    restart: unless-stopped
+
+  inventory-service:
+    build: ./demo-services/inventory-service
+    container_name: inventory-service
+    environment:
+      - SERVICE_NAME=inventory-service
+      - DOWNSTREAM=warehouse-service:8006
+    networks:
+      - mfs-net
+    logging:
+      driver: "json-file"
+      options:
+        tag: "demo-service"
+    restart: unless-stopped
+
+  auth-service:
+    build: ./demo-services/auth-service
+    container_name: auth-service
+    environment:
+      - SERVICE_NAME=auth-service
+      - DOWNSTREAM=
+    networks:
+      - mfs-net
+    logging:
+      driver: "json-file"
+      options:
+        tag: "demo-service"
+    restart: unless-stopped
+
+  warehouse-service:
+    build: ./demo-services/warehouse-service
+    container_name: warehouse-service
+    environment:
+      - SERVICE_NAME=warehouse-service
+      - DOWNSTREAM=
+    networks:
+      - mfs-net
+    logging:
+      driver: "json-file"
+      options:
+        tag: "demo-service"
+    restart: unless-stopped
