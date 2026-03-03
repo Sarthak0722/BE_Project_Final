@@ -3,8 +3,8 @@ from db import get_edge_history
 
 
 # Thresholds for classifying impact
-FAILURE_THRESHOLD    = 0.30   # error rate >30% on an edge → likely_failed
-DEGRADATION_THRESHOLD = 0.15  # error rate >15% → degraded
+FAILURE_THRESHOLD    = 0.05   # error rate >5% on an edge → likely_failed
+DEGRADATION_THRESHOLD = 0.008  # error rate >0.8% → degraded
 LATENCY_MULTIPLIER   = 2.0    # latency spikes ≥ 2× baseline → degraded
 
 

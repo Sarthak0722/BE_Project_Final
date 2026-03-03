@@ -20,12 +20,25 @@ const STATE_COLORS = {
   default:       { bg: '#1e2235', border: '#3d4461', text: '#94a3b8' },
 }
 
-function getNodeStyle(nodeId, simulation, selectedNode) {
+// ── Pre-simulation health classification from raw node metrics ────────────────
+// Thresholds are intentionally high so the live graph looks healthy by default.
+// Simulation is what reveals cascade impact — the live view should be a calm baseline.
+function getHealthState(node) {
+  if (!node) return 'healthy'
+  if (node.error_rate > 20 || node.timeout_rate > 10) return 'likely_failed'
+  if (node.error_rate > 12 || node.avg_latency > 800) return 'degraded'
+  return 'healthy'  // leaf nodes (0 calls) also show green — they exist, they're reachable
+}
+
+// ── Node styling — uses simulation impacts when active, health state otherwise
+function getNodeStyle(node, nodeId, simulation, selectedNode) {
   let colorKey = 'default'
 
   if (simulation) {
     const impact = simulation.impacts?.[nodeId]
-    if (impact) colorKey = impact.state
+    colorKey = impact ? impact.state : 'healthy'
+  } else {
+    colorKey = getHealthState(node)
   }
 
   const colors = STATE_COLORS[colorKey] || STATE_COLORS.default
@@ -35,25 +48,25 @@ function getNodeStyle(nodeId, simulation, selectedNode) {
     background:   colors.bg,
     border:       `2px solid ${isSelected ? '#fff' : colors.border}`,
     borderRadius: 10,
-    padding:      '10px 16px',
+    padding:      '8px 14px',
     color:        colors.text,
-    fontSize:     13,
+    fontSize:     12,
     fontWeight:   600,
-    minWidth:     140,
+    minWidth:     148,
     textAlign:    'center',
     cursor:       'pointer',
-    boxShadow:    isSelected ? `0 0 0 3px ${colors.border}55` : 'none',
-    transition:   'all 0.2s',
+    boxShadow:    isSelected
+      ? `0 0 0 3px ${colors.border}55`
+      : colorKey === 'likely_failed' ? `0 0 12px ${colors.border}33` : 'none',
+    transition:   'all 0.25s ease',
   }
 }
 
 function buildFlowNodes(graphData, simulation, selectedNode) {
-  // Simple left-to-right layered layout
-  // Find "root" nodes (no incoming edges)
+  // Left-to-right BFS layered layout
   const allTargets = new Set(graphData.edges.map(e => e.target))
   const roots = graphData.nodes.filter(n => !allTargets.has(n.id)).map(n => n.id)
 
-  // BFS to assign layers
   const layers = {}
   const queue = roots.map(r => ({ id: r, layer: 0 }))
   const visited = new Set()
@@ -71,7 +84,7 @@ function buildFlowNodes(graphData, simulation, selectedNode) {
     children.forEach(c => queue.push({ id: c, layer: layer + 1 }))
   }
 
-  // Any nodes not reached (disconnected)
+  // Disconnected nodes
   graphData.nodes.forEach(n => {
     if (!visited.has(n.id)) {
       if (!layers[99]) layers[99] = []
@@ -81,18 +94,29 @@ function buildFlowNodes(graphData, simulation, selectedNode) {
 
   const nodePositions = {}
   Object.entries(layers).forEach(([layerIdx, nodeIds]) => {
-    const x = parseInt(layerIdx) * 220 + 60
+    const x = parseInt(layerIdx) * 230 + 60
     nodeIds.forEach((id, i) => {
-      const y = i * 100 + 60 - ((nodeIds.length - 1) * 50)
+      const y = i * 110 + 60 - ((nodeIds.length - 1) * 55)
       nodePositions[id] = { x, y }
     })
   })
 
   return graphData.nodes.map(n => ({
     id:       n.id,
-    data:     { label: n.label || n.id },
+    data: {
+      label: (
+        <div style={{ textAlign: 'center' }}>
+          <div style={{ fontSize: 12, fontWeight: 700 }}>{n.label || n.id}</div>
+          {n.avg_latency != null && (
+            <div style={{ fontSize: 10, opacity: 0.7, fontWeight: 400, marginTop: 3 }}>
+              {n.avg_latency}ms · {n.error_rate}% err
+            </div>
+          )}
+        </div>
+      )
+    },
     position: nodePositions[n.id] || { x: 0, y: 0 },
-    style:    getNodeStyle(n.id, simulation, selectedNode),
+    style:    getNodeStyle(n, n.id, simulation, selectedNode),
   }))
 }
 
@@ -102,27 +126,28 @@ function buildFlowEdges(graphData, simulation) {
       simulation.impacts?.[e.target]?.state === 'likely_failed' ||
       simulation.impacts?.[e.target]?.state === 'degraded'
     )
+    const isFailed = simulation && simulation.impacts?.[e.target]?.state === 'likely_failed'
     return {
       id:            `${e.source}-${e.target}`,
       source:        e.source,
       target:        e.target,
       label:         `${e.avg_latency}ms · ${e.error_rate}% err`,
-      labelStyle:    { fontSize: 10, fill: '#64748b' },
-      labelBgStyle:  { fill: '#1a1d27', fillOpacity: 0.8 },
+      labelStyle:    { fontSize: 9, fill: isAffected ? '#94a3b8' : '#475569' },
+      labelBgStyle:  { fill: '#1a1d27', fillOpacity: 0.85 },
       style: {
-        stroke:      isAffected ? '#ef4444' : '#3d4461',
+        stroke:      isFailed ? '#ef4444' : isAffected ? '#f59e0b' : '#3d4461',
         strokeWidth: isAffected ? 2 : 1,
       },
       animated:      !!isAffected,
       markerEnd: {
         type:  MarkerType.ArrowClosed,
-        color: isAffected ? '#ef4444' : '#3d4461',
+        color: isFailed ? '#ef4444' : isAffected ? '#f59e0b' : '#3d4461',
       },
     }
   })
 }
 
-function GraphCanvas({ graphData, simulation, selectedNode, onNodeClick }) {
+function GraphCanvas({ graphData, simulation, selectedNode, onNodeClick, mode }) {
   const flowNodes = useMemo(
     () => buildFlowNodes(graphData, simulation, selectedNode),
     [graphData, simulation, selectedNode]
@@ -135,7 +160,6 @@ function GraphCanvas({ graphData, simulation, selectedNode, onNodeClick }) {
   const [nodes, setNodes, onNodesChange] = useNodesState(flowNodes)
   const [edges, setEdges, onEdgesChange] = useEdgesState(flowEdges)
 
-  // Sync external changes into React Flow state
   React.useEffect(() => { setNodes(flowNodes) }, [flowNodes])
   React.useEffect(() => { setEdges(flowEdges) }, [flowEdges])
 
@@ -147,10 +171,18 @@ function GraphCanvas({ graphData, simulation, selectedNode, onNodeClick }) {
   if (graphData.nodes.length === 0) {
     return (
       <div style={{
-        display: 'flex', alignItems: 'center', justifyContent: 'center',
-        height: '100%', color: '#475569', fontSize: 14,
+        display: 'flex', flexDirection: 'column',
+        alignItems: 'center', justifyContent: 'center',
+        height: '100%', color: '#475569', fontSize: 13, gap: 14,
       }}>
-        No data yet — waiting for logs or seed to complete...
+        <div className="mfs-spinner" style={{
+          width: 28, height: 28,
+          border: '3px solid #2d3348',
+          borderTop: '3px solid #7c8cf8',
+          borderRadius: '50%',
+        }} />
+        <div>Waiting for services to report...</div>
+        <div style={{ fontSize: 11, color: '#334155' }}>Make sure the backend and demo services are running</div>
       </div>
     )
   }
@@ -166,17 +198,25 @@ function GraphCanvas({ graphData, simulation, selectedNode, onNodeClick }) {
       fitViewOptions={{ padding: 0.3 }}
       style={{ background: '#0f1117' }}
     >
-      <Background color="#2d3348" gap={24} size={1} />
-      <Controls style={{ background: '#1a1d27', border: '1px solid #2d3348' }} />
+      <Background color="#1e2235" gap={28} size={1} />
+      <Controls style={{ background: '#1a1d27', border: '1px solid #2d3348', color: '#94a3b8' }} />
       <MiniMap
         style={{ background: '#1a1d27', border: '1px solid #2d3348' }}
         nodeColor={n => {
-          if (!simulation) return '#2d3348'
-          const state = simulation.impacts?.[n.id]?.state
-          return state === 'likely_failed' ? '#ef4444'
-               : state === 'degraded'     ? '#f59e0b'
-               : state === 'simulated'    ? '#818cf8'
-               : '#22c55e'
+          if (simulation) {
+            const state = simulation.impacts?.[n.id]?.state
+            return state === 'likely_failed' ? '#ef4444'
+                 : state === 'degraded'      ? '#f59e0b'
+                 : state === 'simulated'     ? '#818cf8'
+                 : '#22c55e'
+          }
+          // Pre-sim: color by actual health metrics
+          const rawNode = graphData.nodes.find(rn => rn.id === n.id)
+          const health = getHealthState(rawNode)
+          return health === 'likely_failed' ? '#ef4444'
+               : health === 'degraded'      ? '#f59e0b'
+               : health === 'healthy'       ? '#22c55e33'
+               : '#2d3348'
         }}
       />
     </ReactFlow>
